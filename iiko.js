@@ -1,8 +1,13 @@
 // iiko Cloud API client
-// Hujjat: https://api-ru.iiko.services/api/1/help
+// Hujjat: https://api-ru.iiko.services/docs
 const BASE = (process.env.IIKO_BASE_URL || 'https://api-ru.iiko.services').replace(/\/+$/, '');
 
+// API kalit (iikoWeb → «Интеграции → API ключи»). Yangi tartibda token olish uchun yana
+// iiko Developer Portal (public-api.iikoweb.ru/portal) ilovasining appId va clientSecret'i kerak.
 const API_LOGIN = process.env.IIKO_API_LOGIN || '';
+const APP_ID = (process.env.IIKO_APP_ID || '').trim();
+const CLIENT_SECRET = (process.env.IIKO_CLIENT_SECRET || '').trim();
+const AUTH_V2 = !!(APP_ID && CLIENT_SECRET);
 const ORG_ID = process.env.IIKO_ORGANIZATION_ID || '';
 const TERMINAL_GROUP_ID = process.env.IIKO_TERMINAL_GROUP_ID || '';
 const CRM_ENABLED = (process.env.IIKO_CRM_ENABLED || 'false').toLowerCase() === 'true';
@@ -18,8 +23,9 @@ function isConfigured() { return !!(API_LOGIN && ORG_ID); }
 
 // iiko xato matni ko'pincha API login'ni o'z ichiga oladi ("Login XXX is ...") — log va guruhga chiqmasin
 function redact(s) {
-  const t = String(s == null ? '' : s);
-  return API_LOGIN ? t.split(API_LOGIN).join('***') : t;
+  let t = String(s == null ? '' : s);
+  for (const secret of [API_LOGIN, CLIENT_SECRET]) if (secret) t = t.split(secret).join('***');
+  return t;
 }
 // Javob tanasidan qisqa sabab: JSON errorDescription/message, bo'lmasa matnning boshi (masalan, HTML xato sahifasi)
 function errorDetail(text) {
@@ -45,9 +51,19 @@ function normalizePhone(raw) {
   return '+' + digits;
 }
 
+// JWT'dagi exp (soniya) — bo'lmasa null
+function jwtExpMs(token) {
+  try {
+    const payload = JSON.parse(Buffer.from(String(token).split('.')[1], 'base64url').toString('utf8'));
+    return payload && payload.exp ? payload.exp * 1000 : null;
+  } catch (e) { return null; }
+}
+
+// Token: yangi tartib — /api/v2/access_token {appId, clientSecret, apiKey}, 1 soatlik JWT;
+// eski tartib — /api/1/access_token {apiLogin}. iiko eski tartibni yangi API kalitlar uchun yopgan.
 async function getToken() {
   if (tokenCache.token && Date.now() < tokenCache.exp) return tokenCache.token;
-  const res = await fetch(BASE + '/api/1/access_token', {
+  const res = await fetch(BASE + (AUTH_V2 ? '/api/v2/access_token' : '/api/1/access_token'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -55,19 +71,25 @@ async function getToken() {
       'Accept-Language': ACCEPT_LANGUAGE,
       'User-Agent': 'BuonoBotDelivery/1.0 (Node.js)'
     },
-    body: JSON.stringify({ apiLogin: API_LOGIN })
+    body: JSON.stringify(AUTH_V2 ? { appId: APP_ID, clientSecret: CLIENT_SECRET, apiKey: API_LOGIN } : { apiLogin: API_LOGIN })
   });
   if (!res.ok) {
-    // Sababi javob tanasida: 401 — login noto'g'ri, 403 — login bloklangan/litsenziya/ruxsat yo'q
-    const detail = errorDetail(await res.text().catch(() => ''));
+    // Sababi javob tanasida: 401 — kalit/secret noto'g'ri, 403 — ruxsat yo'q yoki eski tartib yopilgan
+    let detail = errorDetail(await res.text().catch(() => ''));
+    if (!AUTH_V2 && /v2\/access_token/.test(detail)) {
+      detail += " — Railway Variables'ga IIKO_APP_ID va IIKO_CLIENT_SECRET qo'shing (iiko Developer Portal ilovasi)";
+    }
     const err = new Error('iiko token http ' + res.status + (detail ? ': ' + detail : ''));
     err.status = res.status;
     throw err;
   }
   const data = await res.json();
   if (!data.token) throw new Error('iiko token missing');
-  // Tokens are valid for ~1h; refresh every 50 min
-  tokenCache = { token: data.token, exp: Date.now() + 50 * 60 * 1000 };
+  // Token ~1 soat amal qiladi: 50 daqiqada yoki JWT exp'dan 5 daqiqa oldin yangilaymiz (qaysi biri oldin bo'lsa)
+  let exp = Date.now() + 50 * 60 * 1000;
+  const jwtExp = jwtExpMs(data.token);
+  if (jwtExp && jwtExp - 5 * 60 * 1000 < exp) exp = Math.max(Date.now() + 60 * 1000, jwtExp - 5 * 60 * 1000);
+  tokenCache = { token: data.token, exp };
   return data.token;
 }
 
@@ -251,7 +273,7 @@ module.exports = {
   isConfigured,
   normalizePhone,
   crmEnabled: () => CRM_ENABLED,
-  config: { ORG_ID, TERMINAL_GROUP_ID },
+  config: { ORG_ID, TERMINAL_GROUP_ID, AUTH_V2 },
   getToken,
   getNomenclature,
   listExternalMenus,

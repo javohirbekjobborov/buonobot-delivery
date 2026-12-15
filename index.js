@@ -2287,6 +2287,7 @@ setTimeout(ensureBotCommands, 3000);
 
 // iiko menyusini avtomatik sinxronlash (ishga tushganda + har 4 soatda)
 if (iiko.isConfigured()) {
+  console.log('[iiko] token: '+(iiko.config.AUTH_V2 ? 'yangi tartib (/api/v2/access_token, appId)' : "eski tartib (/api/1/access_token) — IIKO_APP_ID/IIKO_CLIENT_SECRET yo'q"));
   const runSync = () => syncIikoMenu()
     .then(r => console.log('[iiko] menu sync:', JSON.stringify(r)))
     .catch(e => console.warn('[iiko] menu sync error:', e.message));
