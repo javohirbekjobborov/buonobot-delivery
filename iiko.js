@@ -16,6 +16,19 @@ const ACCEPT_LANGUAGE = process.env.IIKO_LANGUAGE || 'ru';
 
 function isConfigured() { return !!(API_LOGIN && ORG_ID); }
 
+// iiko xato matni ko'pincha API login'ni o'z ichiga oladi ("Login XXX is ...") — log va guruhga chiqmasin
+function redact(s) {
+  const t = String(s == null ? '' : s);
+  return API_LOGIN ? t.split(API_LOGIN).join('***') : t;
+}
+// Javob tanasidan qisqa sabab: JSON errorDescription/message, bo'lmasa matnning boshi (masalan, HTML xato sahifasi)
+function errorDetail(text) {
+  let d = '';
+  try { const j = JSON.parse(text); d = j.errorDescription || j.message || j.errorCode || ''; } catch (e) {}
+  if (!d) d = String(text || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  return redact(d).slice(0, 200);
+}
+
 // Telefonni iiko uchun xalqaro formatga keltiramiz (+998XXXXXXXXX).
 // iiko "+" bilan boshlanmagan raqamni rad etadi: "Phone number must begin with symbol +".
 function normalizePhone(raw) {
@@ -44,7 +57,13 @@ async function getToken() {
     },
     body: JSON.stringify({ apiLogin: API_LOGIN })
   });
-  if (!res.ok) throw new Error('iiko token http ' + res.status);
+  if (!res.ok) {
+    // Sababi javob tanasida: 401 — login noto'g'ri, 403 — login bloklangan/litsenziya/ruxsat yo'q
+    const detail = errorDetail(await res.text().catch(() => ''));
+    const err = new Error('iiko token http ' + res.status + (detail ? ': ' + detail : ''));
+    err.status = res.status;
+    throw err;
+  }
   const data = await res.json();
   if (!data.token) throw new Error('iiko token missing');
   // Tokens are valid for ~1h; refresh every 50 min
@@ -74,7 +93,7 @@ async function call(path, body, retry = true) {
       tokenCache.token = null;
       return call(path, body, false);
     }
-    const err = new Error('iiko ' + path + ' http ' + res.status + ': ' + (data.message || data.errorCode || text.slice(0, 200)));
+    const err = new Error('iiko ' + path + ' http ' + res.status + ': ' + redact(data.errorDescription || data.message || data.errorCode || text.slice(0, 200)));
     err.status = res.status;
     err.data = data;
     throw err;
